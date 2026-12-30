@@ -1,9 +1,10 @@
 import { serve } from "@hono/node-server";
 import { createStoreFromEnv } from "@atlas/core";
-import { createAtlasApp } from "./index.js";
+import { assertSafeAtlasBind, createAtlasApp } from "./index.js";
 
 const host = process.env.ATLAS_HOST ?? "127.0.0.1";
 const port = Number(process.env.ATLAS_PORT ?? 4400);
+assertSafeAtlasBind(host);
 
 const { store, sqlite, mode } = createStoreFromEnv();
 const app = createAtlasApp(store);

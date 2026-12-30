@@ -36,12 +36,9 @@ export const whatsappModule: ProviderModule = {
   redactCredentials: (creds) => {
     const c = creds as WhatsAppCredentials;
     return {
-      accessToken: c.accessToken,
       phoneNumberId: c.phoneNumberId,
       displayPhoneNumber: c.displayPhoneNumber,
       wabaId: c.wabaId,
-      appSecret: c.appSecret,
-      verifyToken: c.verifyToken,
       flowsPublicKeyPem: c.flowsPublicKeyPem,
       consumerFlowsPublicKeyPem: c.consumerFlowsPublicKeyPem ?? null,
     };

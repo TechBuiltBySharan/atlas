@@ -2,6 +2,8 @@ import {
   AtlasStore,
   type FailureRule,
   getWhatsAppCredentials,
+  fetchAtlasCallback,
+  isAllowedAtlasOrigin,
   runScenario,
 } from "@atlas/core";
 import type { ProviderRegistry } from "@atlas/provider-sdk";
@@ -37,11 +39,17 @@ function buildFailureRuleSchema(registry: ProviderRegistry) {
   return z.union(all as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]);
 }
 
+function publicProvisioningCredentials(provider: string, creds: unknown): unknown {
+  if (provider !== "whatsapp" || !creds || typeof creds !== "object") return creds;
+  const { flowsPrivateKeyPem: _privateKey, ...publicFields } = creds as Record<string, unknown>;
+  return publicFields;
+}
+
 function serializeWorkspace(ws: ReturnType<AtlasStore["getWorkspace"]>, registry: ProviderRegistry) {
   const credentials: Record<string, unknown> = {};
   for (const mod of registry.list()) {
     const creds = mod.getCredentials(ws);
-    credentials[mod.id] = creds ? (mod.redactCredentials?.(creds) ?? creds) : null;
+    credentials[mod.id] = creds ? (mod.redactCredentials?.(creds) ?? { issued: true }) : null;
   }
   return {
     id: ws.id,
@@ -49,7 +57,7 @@ function serializeWorkspace(ws: ReturnType<AtlasStore["getWorkspace"]>, registry
     clockMs: ws.clockMs,
     clockMode: ws.clockMode,
     credentials,
-    webhooks: ws.webhooks,
+    webhooks: Object.fromEntries(Object.entries(ws.webhooks).flatMap(([provider, target]) => target ? [[provider, { url: target.url }]] : [])),
     failureRules: ws.failureRules,
     eventCount: ws.events.length,
     entityCount: ws.entities.size,
@@ -71,6 +79,10 @@ export function createControlApp(store: AtlasStore, registry: ProviderRegistry):
   const failureRuleSchema = buildFailureRuleSchema(registry);
 
   app.use("/*", async (c, next) => {
+    const origin = c.req.header("origin");
+    if (origin && !isAllowedAtlasOrigin(origin, process.env.ATLAS_CORS_ORIGINS)) {
+      return c.json({ error: "Origin is not allowed" }, 403);
+    }
     const token = process.env.ATLAS_CONTROL_TOKEN;
     if (token) {
       const got = c.req.header("x-atlas-token") ?? c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
@@ -135,13 +147,26 @@ export function createControlApp(store: AtlasStore, registry: ProviderRegistry):
     });
   });
 
+  // Explicit provisioning/credential retrieval; normal workspace inspection is redacted.
+  app.get("/workspaces/:id/credentials/:providerId", (c) => {
+    try {
+      const mod = registry.require(c.req.param("providerId"));
+      const ws = store.getWorkspace(c.req.param("id"));
+      const creds = mod.getCredentials(ws);
+      if (!creds) return c.json({ error: "Credentials not issued" }, 404);
+      return c.json(publicProvisioningCredentials(mod.id, creds));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
+    }
+  });
+
   app.post("/workspaces/:id/credentials/:providerId", async (c) => {
     try {
       const mod = registry.require(c.req.param("providerId"));
       const ws = store.getWorkspace(c.req.param("id"));
       const body = await c.req.json().catch(() => ({}));
       const creds = mod.issueCredentials(store, ws, body);
-      return c.json(creds);
+      return c.json(publicProvisioningCredentials(mod.id, creds));
     } catch (err) {
       const status = err instanceof Error && err.message.startsWith("Unknown provider") ? 404 : 400;
       return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
@@ -199,7 +224,7 @@ export function createControlApp(store: AtlasStore, registry: ProviderRegistry):
       const ws = store.getWorkspace(c.req.param("id"));
       const body = await c.req.json().catch(() => ({}));
       const creds = store.issueWhatsAppCredentials(ws, body);
-      return c.json(creds);
+      return c.json(publicProvisioningCredentials("whatsapp", creds));
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
     }
@@ -488,7 +513,7 @@ export function createControlApp(store: AtlasStore, registry: ProviderRegistry):
         null;
       if (!target) return c.json({ error: "No flows URL (pass url or set whatsapp webhook)" }, 400);
       const encrypted = encryptFlowsRequest(body.action, pem);
-      const res = await fetch(target, {
+      const res = await fetchAtlasCallback(target, {
         method: "POST",
         headers: {
           "content-type": "application/json",

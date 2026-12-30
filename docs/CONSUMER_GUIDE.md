@@ -5,27 +5,30 @@ Atlas is a drop-in simulation twin. Your app keeps its real Razorpay/WhatsApp cl
 ## 1. Start Atlas
 
 ```bash
-pnpm install
-pnpm dev
+# Node 22+
+npm install -g atlas-engine
+atlas serve
 # http://127.0.0.1:4400
 ```
+
+For source development, run `pnpm install` and `pnpm dev` instead.
 
 ## 2. Create a workspace + credentials
 
 ```bash
-pnpm atlas -- workspace create sociatribe-local
-pnpm atlas -- creds razorpay sociatribe-local
-pnpm atlas -- creds whatsapp sociatribe-local
+atlas workspace create sociatribe-local
+atlas creds razorpay sociatribe-local
+atlas creds whatsapp sociatribe-local
 ```
 
 Point webhooks at your app:
 
 ```bash
-pnpm atlas -- webhook razorpay sociatribe-local \
+atlas webhook razorpay sociatribe-local \
   http://127.0.0.1:3000/api/webhooks/razorpay \
   <webhookSecret from creds>
 
-pnpm atlas -- webhook whatsapp sociatribe-local \
+atlas webhook whatsapp sociatribe-local \
   http://127.0.0.1:3000/api/webhooks/whatsapp \
   <appSecret from creds>
 ```
@@ -62,3 +65,38 @@ Tools used: `atlas_workspace_create`, `atlas_issue_credentials`, `atlas_set_webh
 ## 5. Important
 
 Atlas is **not real money** and **not Meta**. Never point production traffic at it.
+
+
+### Parallel workspaces and existing fixtures
+
+Newly issued Razorpay keys and WhatsApp phone/business IDs are unique across
+workspaces. Provider calls use the credentials of their own workspace; no
+workspace header is required for these new credentials. In a legacy SQLite
+fixture with duplicated Razorpay key IDs, authenticated Basic requests use
+both the ID and secret. Existing records are not rewritten automatically.
+Key-only fake checkout cannot safely route an ambiguous legacy key: issue
+fresh credentials for the affected test workspace and update the local
+consumer configuration before retrying checkout. Explicit workspace headers
+must identify the workspace matching the provider credentials.
+
+Workspace deletion acknowledges success only after the corresponding
+SQLite row is removed when persistent storage is enabled. Test workspace
+disposal no longer resurrects the removed workspace on a normal restart;
+other workspaces and older credential shapes remain unchanged.
+
+
+### Local safety controls
+
+Loopback server usage does not require a control token; set one anyway on
+shared development hosts. Non-loopback binds require a nonempty
+`ATLAS_CONTROL_TOKEN`, supplied by CLI/MCP consumers through the existing token
+environment variable. Docker Compose binds only the host loopback interface.
+`ATLAS_CALLBACK_ORIGINS` and `ATLAS_CORS_ORIGINS` are comma-separated exact
+trusted HTTP(S) origins; avoid public hosts and use only test infrastructure.
+The callback allowlist applies both to configured webhooks and actual delivery,
+including old persisted targets and Flows outbound requests. Redirects fail;
+`ATLAS_CALLBACK_TIMEOUT_MS` defaults to 5000 (1–60000 permitted).
+Normal workspace inspection redacts credentials and webhook signing keys. For
+bootstrap use explicit GET /control/v1/workspaces/:id/credentials/:providerId;
+a 404 means credentials have not been issued. WhatsApp Flows private keys are
+never included in provisioning output. Existing workspace data is not rotated.

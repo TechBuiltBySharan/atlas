@@ -1,13 +1,17 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AtlasStore } from "@atlas/core";
+import { AtlasStore, isAllowedAtlasOrigin, isLoopbackHost } from "@atlas/core";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { createControlApp } from "./control.js";
 import { createProviderRegistry } from "./providers.js";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = process.env.ATLAS_BUILD_LAYOUT === "package"
+  ? moduleDir
+  : path.resolve(moduleDir, "../../..");
+const atlasVersion = process.env.ATLAS_BUILD_VERSION ?? "0.1.0";
 const siteDir = path.join(repoRoot, "site");
 const docsDir = path.join(repoRoot, "docs");
 
@@ -39,6 +43,13 @@ async function serveFile(root: string, reqPath: string): Promise<Response | null
   }
 }
 
+/** The token may be omitted for loopback-only development; never on external binds. */
+export function assertSafeAtlasBind(host: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (!isLoopbackHost(host) && !env.ATLAS_CONTROL_TOKEN?.trim()) {
+    throw new Error("ATLAS_CONTROL_TOKEN is required when ATLAS_HOST is not loopback");
+  }
+}
+
 export function createAtlasApp(
   store = new AtlasStore(),
   registry = createProviderRegistry(),
@@ -46,16 +57,24 @@ export function createAtlasApp(
   const app = new Hono();
   registry.attachToStore(store);
 
-  // Consumer apps' frontends (checkout.js, browser-driven flows) run on a
-  // different origin than Atlas — permissive CORS is fine here since this is
-  // a local simulator with no real credentials or money at stake.
-  app.use("*", cors());
+  // Browser clients on trusted local test origins can load checkout.js and
+  // reach the simulator. Browser access from other origins is blocked.
+  app.use("*", async (c, next) => {
+    const origin = c.req.header("origin");
+    if (origin && !isAllowedAtlasOrigin(origin, process.env.ATLAS_CORS_ORIGINS)) {
+      return c.json({ error: "Origin is not allowed" }, 403);
+    }
+    await next();
+  });
+  app.use("*", cors({ origin: (origin) =>
+    isAllowedAtlasOrigin(origin, process.env.ATLAS_CORS_ORIGINS) ? origin : null,
+  }));
 
   app.get("/health", (c) =>
     c.json({
       ok: true,
       service: "atlas",
-      version: "0.2.0",
+      version: atlasVersion,
       banner: "ATLAS SIMULATION — NOT REAL MONEY / NOT REAL META",
       workspaces: store.listWorkspaces().length,
       providers: registry.list().map((m) => m.id),

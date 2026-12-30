@@ -42,7 +42,7 @@ Control / MCP / CLI  ──chaos & inspect────────────�
 |---|---|---|
 | Razorpay twin | `http://127.0.0.1:4400/razorpay/v1/*` | Basic `keyId:keySecret` |
 | WhatsApp twin | `http://127.0.0.1:4400/whatsapp/v22.0/*` | Bearer access token |
-| Control plane | `http://127.0.0.1:4400/control/v1/*` | Optional `X-Atlas-Token` |
+| Control plane | `http://127.0.0.1:4400/control/v1/*` | `X-Atlas-Token` if configured; mandatory on non-loopback binds |
 | Landing / docs | `http://127.0.0.1:4400/` and `/docs/*` | — |
 
 Default port: **4400**. Env: `ATLAS_URL`, `ATLAS_CONTROL_TOKEN`, `ATLAS_HOST`, `ATLAS_PORT`, `ATLAS_STORE` (`memory`|`sqlite`), `ATLAS_SQLITE_PATH`.

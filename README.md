@@ -19,24 +19,28 @@ Stateful simulation platform for external provider APIs.
 
 ## Quick start
 
+Install the published CLI with Node 22+:
+
 ```bash
-# Node 22+
-pnpm install
-pnpm test
-pnpm dev
+npm install -g atlas-engine
+atlas serve
 # API + landing page → http://127.0.0.1:4400
 ```
 
-Landing page (product site): open `http://127.0.0.1:4400/` after `pnpm dev`.
+In another terminal:
 
 ```bash
-# One-shot workspace for Sociatribe
-pnpm atlas -- bootstrap sociatribe-local --webhook-base http://127.0.0.1:3000
+atlas health
+atlas bootstrap my-app --webhook-base http://127.0.0.1:3000
+```
 
-# Or manual:
-pnpm atlas -- workspace create demo
-pnpm atlas -- creds razorpay demo
-pnpm atlas -- creds whatsapp demo
+To contribute from source:
+
+```bash
+pnpm install
+pnpm test
+pnpm dev
+pnpm atlas -- bootstrap sociatribe-local --webhook-base http://127.0.0.1:3000
 ```
 
 Point your app at:
@@ -48,7 +52,20 @@ WHATSAPP_GRAPH_BASE_URL=http://127.0.0.1:4400/whatsapp/v22.0
 # NEXT_PUBLIC_RAZORPAY_CHECKOUT_JS_URL=http://127.0.0.1:4400/razorpay/checkout.js
 ```
 
-Docker: `pnpm compose:up` (set `ATLAS_STORE=sqlite` for durable data under `/data`).
+Docker: set an `ATLAS_CONTROL_TOKEN` before `pnpm compose:up` (set
+`ATLAS_STORE=sqlite` for durable data under `/data`). Set the same token in
+the shell running CLI/control commands. Compose publishes the API on loopback only.
+
+Atlas is a local test simulator, not a production or shared public service.
+A token is mandatory on a non-loopback bind. Outbound webhooks are restricted
+to loopback by default; for Docker networking or a separate test service, set
+`ATLAS_CALLBACK_ORIGINS` to comma-separated, exact trusted HTTP(S) origins
+(e.g. http://host.docker.internal:3000). No redirect following; default callback
+timeout 5 seconds (change with `ATLAS_CALLBACK_TIMEOUT_MS`). Browser access
+from non-loopback test origins requires explicit `ATLAS_CORS_ORIGINS`.
+Do not allow real provider endpoints. Workspace GET output no longer includes
+secrets; CLI bootstrap and explicit credentials endpoints provide simulated
+consumer credentials. WhatsApp Flows private keys remain internal.
 
 ## Agent / MCP
 

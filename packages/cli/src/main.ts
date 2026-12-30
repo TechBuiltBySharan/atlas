@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { serve as serveHttp } from "@hono/node-server";
 import { createStoreFromEnv } from "@atlas/core";
-import { createAtlasApp } from "@atlas/server";
+import { assertSafeAtlasBind, createAtlasApp } from "@atlas/server";
 
 const base = process.env.ATLAS_URL ?? "http://127.0.0.1:4400";
 const token = process.env.ATLAS_CONTROL_TOKEN;
@@ -35,6 +35,7 @@ async function api(path: string, init?: RequestInit) {
 function serveCommand() {
   const host = process.env.ATLAS_HOST ?? "127.0.0.1";
   const port = Number(process.env.ATLAS_PORT ?? 4400);
+  assertSafeAtlasBind(host);
 
   const { store, sqlite, mode } = createStoreFromEnv();
   const app = createAtlasApp(store);
@@ -154,11 +155,14 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
     }
   }
 
-  const existing = ws.body as {
-    credentials?: { razorpay?: CredsRzp | null; whatsapp?: CredsWa | null };
-  };
-
-  let rzp = existing.credentials?.razorpay ?? null;
+  // Fetch credentials explicitly; workspace inspection is deliberately redacted.
+  const existingRzp = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/razorpay`);
+  if (!existingRzp.ok && existingRzp.status !== 404) {
+    console.error("Could not retrieve razorpay credentials");
+    process.exitCode = 1;
+    return;
+  }
+  let rzp = existingRzp.ok ? existingRzp.body as CredsRzp : null;
   if (!rzp) {
     const issued = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/razorpay`, {
       method: "POST",
@@ -172,7 +176,13 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
     rzp = issued.body as CredsRzp;
   }
 
-  let wa = existing.credentials?.whatsapp ?? null;
+  const existingWa = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/whatsapp`);
+  if (!existingWa.ok && existingWa.status !== 404) {
+    console.error("Could not retrieve whatsapp credentials");
+    process.exitCode = 1;
+    return;
+  }
+  let wa = existingWa.ok ? existingWa.body as CredsWa : null;
   if (!wa) {
     const issued = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/whatsapp`, {
       method: "POST",
@@ -187,14 +197,19 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
   }
 
   const baseUrl = (webhookBase ?? "http://127.0.0.1:3000").replace(/\/$/, "");
-  await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/razorpay`, {
+  const rzpWebhook = await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/razorpay`, {
     method: "PUT",
     body: JSON.stringify({
       url: `${baseUrl}/api/webhooks/razorpay`,
       secret: rzp.webhookSecret,
     }),
   });
-  await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/whatsapp`, {
+  if (!rzpWebhook.ok) {
+    console.error("Razorpay callback was not configured");
+    process.exitCode = 1;
+    return;
+  }
+  const waWebhook = await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/whatsapp`, {
     method: "PUT",
     body: JSON.stringify({
       url: `${baseUrl}/api/webhooks/whatsapp`,
@@ -202,6 +217,12 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
       appSecret: wa.appSecret,
     }),
   });
+
+  if (!waWebhook.ok) {
+    console.error("WhatsApp callback was not configured");
+    process.exitCode = 1;
+    return;
+  }
 
   console.log(`# Atlas bootstrap — workspace: ${workspaceId}`);
   console.log(`# Atlas URL: ${base}`);

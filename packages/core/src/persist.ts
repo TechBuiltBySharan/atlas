@@ -127,11 +127,11 @@ export function createStoreFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): { store: AtlasStore; sqlite: SqliteWorkspaceStore | null; mode: StoreMode } {
   const mode = (env.ATLAS_STORE === "sqlite" ? "sqlite" : "memory") as StoreMode;
-  const store = new AtlasStore();
-  if (mode !== "sqlite") return { store, sqlite: null, mode };
+  if (mode !== "sqlite") return { store: new AtlasStore(), sqlite: null, mode };
 
   const filePath = env.ATLAS_SQLITE_PATH ?? "./data/atlas.sqlite";
   const sqlite = new SqliteWorkspaceStore(filePath);
+  const store = new AtlasStore((id) => sqlite.deleteWorkspace(id));
   const n = sqlite.loadAll(store);
   console.log(`[atlas-sqlite] loaded ${n} workspace(s) from ${filePath}`);
   return { store, sqlite, mode };
