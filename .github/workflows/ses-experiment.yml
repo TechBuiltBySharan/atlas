@@ -1,0 +1,36 @@
+name: SES synthetic provider experiment
+on:
+  push:
+    branches: [experiment/atlas-ses-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22.x
+          - os: ubuntu-latest
+            node: 24.x
+          - os: windows-latest
+            node: 22.x
+          - os: macos-latest
+            node: 22.x
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm run build:engine
+      - run: pnpm run smoke:package
+      - run: node scripts/smoke-test-ses-package.mjs
