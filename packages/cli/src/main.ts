@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { serve as serveHttp } from "@hono/node-server";
 import { createStoreFromEnv } from "@atlas/core";
-import { assertSafeAtlasBind, createAtlasApp } from "@atlas/server";
+import { assertSafeAtlasBind, attachSqlitePersistence, createAtlasApp } from "@atlas/server";
 
 const base = process.env.ATLAS_URL ?? "http://127.0.0.1:4400";
 const token = process.env.ATLAS_CONTROL_TOKEN;
@@ -41,32 +41,11 @@ function serveCommand() {
   const app = createAtlasApp(store);
 
   if (sqlite) {
-    let dirty = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const flush = () => {
-      if (!dirty) return;
-      dirty = false;
-      try {
-        sqlite.saveAll(store);
-      } catch (err) {
-        console.error("[atlas-sqlite] save failed:", err);
-      }
-    };
-    const markDirty = () => {
-      dirty = true;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(flush, 250);
-    };
-    const originalFetch = app.fetch.bind(app);
-    app.fetch = (async (request, ...rest) => {
-      const res = await originalFetch(request, ...rest);
-      markDirty();
-      return res;
-    }) as typeof app.fetch;
-
+    attachSqlitePersistence(app, store, sqlite);
     const shutdown = () => {
       store.stopRealtimeScheduler();
-      flush();
+      try { sqlite.saveAll(store); }
+      catch { console.error("[atlas-sqlite] failed to persist shutdown state"); }
       sqlite.close();
       process.exit(0);
     };

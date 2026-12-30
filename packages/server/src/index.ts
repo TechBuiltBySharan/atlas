@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AtlasStore, isAllowedAtlasOrigin, isLoopbackHost } from "@atlas/core";
+import { AtlasStore, type SqliteWorkspaceStore, isAllowedAtlasOrigin, isLoopbackHost } from "@atlas/core";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { createControlApp } from "./control.js";
@@ -116,6 +116,25 @@ export function createAtlasApp(
   app.notFound((c) => c.json({ error: "Not found", path: c.req.path }, 404));
 
   return app;
+}
+
+/** SQLite fixture state must be durable before the HTTP response acknowledges it. */
+export function attachSqlitePersistence(app: Hono, store: AtlasStore, sqlite: SqliteWorkspaceStore): void {
+  const originalFetch = app.fetch.bind(app);
+  app.fetch = (async (request, ...rest) => {
+    const response = await originalFetch(request, ...rest);
+    try {
+      sqlite.saveAll(store);
+      return response;
+    } catch {
+      // A failed SQLite operation must not acknowledge the in-memory state as durable.
+      // Do not include filesystem paths, fixture contents, credentials or internal errors.
+      console.error("[atlas-sqlite] failed to persist HTTP state");
+      return new Response(JSON.stringify({ error: "Unable to persist Atlas workspace state" }), {
+        status: 503, headers: { "content-type": "application/json" },
+      });
+    }
+  }) as typeof app.fetch;
 }
 
 export { AtlasStore };

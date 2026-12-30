@@ -1,6 +1,6 @@
 import { serve } from "@hono/node-server";
 import { createStoreFromEnv } from "@atlas/core";
-import { assertSafeAtlasBind, createAtlasApp } from "./index.js";
+import { assertSafeAtlasBind, attachSqlitePersistence, createAtlasApp } from "./index.js";
 
 const host = process.env.ATLAS_HOST ?? "127.0.0.1";
 const port = Number(process.env.ATLAS_PORT ?? 4400);
@@ -10,32 +10,11 @@ const { store, sqlite, mode } = createStoreFromEnv();
 const app = createAtlasApp(store);
 
 if (sqlite) {
-  let dirty = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const flush = () => {
-    if (!dirty) return;
-    dirty = false;
-    try {
-      sqlite.saveAll(store);
-    } catch (err) {
-      console.error("[atlas-sqlite] save failed:", err);
-    }
-  };
-  const markDirty = () => {
-    dirty = true;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(flush, 250);
-  };
-  const originalFetch = app.fetch.bind(app);
-  app.fetch = (async (request, ...rest) => {
-    const res = await originalFetch(request, ...rest);
-    markDirty();
-    return res;
-  }) as typeof app.fetch;
-
+  attachSqlitePersistence(app, store, sqlite);
   const shutdown = () => {
     store.stopRealtimeScheduler();
-    flush();
+    try { sqlite.saveAll(store); }
+    catch { console.error("[atlas-sqlite] failed to persist shutdown state"); }
     sqlite.close();
     process.exit(0);
   };

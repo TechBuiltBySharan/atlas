@@ -97,8 +97,13 @@ export class SqliteWorkspaceStore {
   }
 
   saveAll(store: AtlasStore): void {
-    for (const ws of store.listWorkspaces()) {
-      this.saveWorkspace(ws);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const ws of store.listWorkspaces()) this.saveWorkspace(ws);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
     }
   }
 

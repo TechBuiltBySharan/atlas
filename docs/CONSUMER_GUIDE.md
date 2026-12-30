@@ -82,7 +82,11 @@ must identify the workspace matching the provider credentials.
 Workspace deletion acknowledges success only after the corresponding
 SQLite row is removed when persistent storage is enabled. Test workspace
 disposal no longer resurrects the removed workspace on a normal restart;
-other workspaces and older credential shapes remain unchanged.
+other workspaces and older credential shapes remain unchanged. With SQLite,
+HTTP responses acknowledge state only after a successful atomic database save;
+a save failure returns HTTP 503 rather than reporting durable success.
+An interrupted or failed request may have changed in-memory fixture state,
+so inspect it before retrying.
 
 
 ### Local safety controls

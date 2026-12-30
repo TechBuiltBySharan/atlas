@@ -37,6 +37,13 @@ if ([...names].some((name) => name.includes(".env") || name.includes("node_modul
 const temp = mkdtempSync(path.join(tmpdir(), "atlas-package-"));
 let child;
 let callbackServer;
+// The test intentionally kills and restarts the same endpoint. Disable client
+// keep-alive so requests never reuse sockets from the terminated process.
+const request = (url, init = {}) => {
+  const headers = new Headers(init.headers);
+  headers.set("connection", "close");
+  return fetch(url, { ...init, headers });
+};
 try {
   execFileSync("npm", ["init", "-y"], { cwd: temp, stdio: "ignore", shell: process.platform === "win32" });
   execFileSync("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball], {
@@ -65,7 +72,7 @@ try {
     let lastError;
     for (let attempt = 0; attempt < 40; attempt += 1) {
       try {
-        const response = await fetch(`${base}/health`);
+        const response = await request(`${base}/health`);
         if (response.ok) return response.json();
       } catch (error) { lastError = error; }
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -74,9 +81,9 @@ try {
   }
   const health = await start();
   if (health.version !== expectedVersion) throw new Error(`health reports ${health.version}, expected ${expectedVersion}`);
-  const landing = await fetch(`http://127.0.0.1:${port}/`);
+  const landing = await request(`http://127.0.0.1:${port}/`);
   if (!landing.ok || !(await landing.text()).includes("Atlas")) throw new Error("packaged landing page is unavailable");
-  const docs = await fetch(`http://127.0.0.1:${port}/docs/TECH.md`);
+  const docs = await request(`http://127.0.0.1:${port}/docs/TECH.md`);
   if (!docs.ok || !(await docs.text()).includes("Technical")) throw new Error("packaged technical docs are unavailable");
   // Exercise the actual installed CLI and a fresh database; never production data.
   const one = JSON.parse(runCli("workspace", "create", "smoke-keep"));
@@ -86,19 +93,21 @@ try {
   const b = JSON.parse(runCli("creds", "razorpay", two.id));
   if (a.keyId === b.keyId) throw new Error("packaged workspace credential collision");
   for (const [creds, receipt] of [[a, "fixture-a"], [b, "fixture-b"]]) {
-    const response = await fetch(`${base}/razorpay/v1/orders`, { method: "POST", headers: { authorization: "Basic " + Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString("base64"), "content-type": "application/json" }, body: JSON.stringify({ amount: 1000, currency: "INR", receipt }) });
+    const response = await request(`${base}/razorpay/v1/orders`, { method: "POST", headers: { authorization: "Basic " + Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString("base64"), "content-type": "application/json" }, body: JSON.stringify({ amount: 1000, currency: "INR", receipt }) });
     if (!response.ok || (await response.json()).receipt !== receipt) throw new Error("packaged consumer order failed");
   }
   const boot = runCli("bootstrap", one.id);
   const bootAgain = runCli("bootstrap", one.id);
   if (!boot.includes(a.keyId) || !bootAgain.includes(a.keyId)) throw new Error("bootstrap failed to retain credentials");
   runCli("workspace", "reset", two.id);
-  child.kill("SIGTERM");
+  // Abruptly terminate only this disposable test child; Linux must exercise the
+  // same loss-of-graceful-shutdown case as Windows. No persistence sleep.
+  child.kill("SIGKILL");
   await Promise.race([once(child, "exit"), new Promise((_, reject) => setTimeout(() => reject(new Error("packaged server shutdown timeout")), 5000))]);
   await start();
   const recovered = JSON.parse(runCli("workspace", "get", one.id));
   if (recovered.id !== one.id || recovered.credentials.razorpay.keyId !== a.keyId || recovered.credentials.razorpay.keySecret) throw new Error("packaged survivor did not restore or exposed its secret");
-  const removed = await fetch(`${base}/control/v1/workspaces/${two.id}`, {headers: {"x-atlas-token": cliEnv.ATLAS_CONTROL_TOKEN}});
+  const removed = await request(`${base}/control/v1/workspaces/${two.id}`, {headers: {"x-atlas-token": cliEnv.ATLAS_CONTROL_TOKEN}});
   if (removed.status !== 404) throw new Error("disposed packaged workspace resurrected");
   const received = [];
   callbackServer = createHttpServer((req, res) => {
@@ -112,13 +121,13 @@ try {
   if (realtime.clockMode !== "realtime") throw new Error("packaged realtime CLI flag ignored");
   const realtimeCreds = JSON.parse(runCli("creds", "razorpay", realtime.id));
   const control = async (suffix, body, method="POST") => {
-    const response = await fetch(`${base}/control/v1/workspaces/${realtime.id}/${suffix}`, {method,headers:{"x-atlas-token":cliEnv.ATLAS_CONTROL_TOKEN,"content-type":"application/json"},body:JSON.stringify(body)});
+    const response = await request(`${base}/control/v1/workspaces/${realtime.id}/${suffix}`, {method,headers:{"x-atlas-token":cliEnv.ATLAS_CONTROL_TOKEN,"content-type":"application/json"},body:JSON.stringify(body)});
     if (!response.ok) throw new Error(`realtime control ${suffix} failed: ${response.status}`);
     return response.json();
   };
   await control("webhooks/razorpay",{url:`http://127.0.0.1:${callbackServer.address().port}/hook`,secret:realtimeCreds.webhookSecret},"PUT");
   await control("failures",{rules:[{type:"webhook.delay",provider:"razorpay",event:"payment.captured",ms:350,count:1}]});
-  const orderResponse = await fetch(`${base}/razorpay/v1/orders`,{method:"POST",headers:{authorization:"Basic "+Buffer.from(`${realtimeCreds.keyId}:${realtimeCreds.keySecret}`).toString("base64"),"content-type":"application/json"},body:JSON.stringify({amount:1000,receipt:"realtime-test"})});
+  const orderResponse = await request(`${base}/razorpay/v1/orders`,{method:"POST",headers:{authorization:"Basic "+Buffer.from(`${realtimeCreds.keyId}:${realtimeCreds.keySecret}`).toString("base64"),"content-type":"application/json"},body:JSON.stringify({amount:1000,receipt:"realtime-test"})});
   if (!orderResponse.ok) throw new Error("realtime fixture order failed");
   const order = await orderResponse.json();
   const startedAt = Date.now();
