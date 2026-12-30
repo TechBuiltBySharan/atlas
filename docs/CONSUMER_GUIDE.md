@@ -100,3 +100,16 @@ Normal workspace inspection redacts credentials and webhook signing keys. For
 bootstrap use explicit GET /control/v1/workspaces/:id/credentials/:providerId;
 a 404 means credentials have not been issued. WhatsApp Flows private keys are
 never included in provisioning output. Existing workspace data is not rotated.
+
+
+### Clock modes and delayed webhooks
+
+By default a workspace uses the virtual clock. Delayed jobs wait for an explicit
+clock advance even if real time passes; this is recommended for deterministic CI.
+Use `atlas workspace create local-realtime --realtime` for a wall-clock workspace.
+Its delayed callbacks dispatch automatically when due, without additional API calls.
+With SQLite, pending realtime jobs survive restart and final delivery status is persisted.
+A process interruption after a durable send claim can leave its outcome unknown: Atlas
+marks that job failed on restart and does not replay it automatically. This avoids
+blind duplicate delivery but does not guarantee exactly-once effects at the consumer.
+Intentional duplicate failure rules still generate separate signed callback attempts.

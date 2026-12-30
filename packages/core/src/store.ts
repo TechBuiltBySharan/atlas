@@ -26,7 +26,48 @@ export class AtlasStore {
   private workspaces = new Map<string, Workspace>();
   private webhookSigners: Record<string, WebhookSignerFn> = {};
 
-  constructor(private readonly onDeleteWorkspace?: (id: string) => void) {}
+  private realtimeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private realtimeStopped = false;
+
+  constructor(
+    private readonly onDeleteWorkspace?: (id: string) => void,
+    private readonly onRealtimeState?: (ws: Workspace) => void,
+  ) {}
+
+  private clearRealtimeTimer(id: string): void {
+    const timer = this.realtimeTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.realtimeTimers.delete(id);
+  }
+
+  stopRealtimeScheduler(): void {
+    this.realtimeStopped = true;
+    for (const id of this.realtimeTimers.keys()) this.clearRealtimeTimer(id);
+  }
+
+  private persistRealtime(ws: Workspace): void {
+    if (ws.clockMode === "realtime" && this.workspaces.get(ws.id) === ws) this.onRealtimeState?.(ws);
+  }
+
+  private armRealtime(ws: Workspace): void {
+    if (ws.clockMode !== "realtime" || this.realtimeStopped || this.workspaces.get(ws.id) !== ws) return;
+    this.clearRealtimeTimer(ws.id);
+    let next = Infinity;
+    for (const job of ws.scheduledWebhooks) if (job.status === "scheduled") next = Math.min(next, job.dueAt);
+    if (!Number.isFinite(next)) return;
+    // Node clamps overflow delays to 1ms. Cap them and re-arm when necessary.
+    const delay = Math.max(0, Math.min(2_147_483_647, next - this.now(ws)));
+    const timer = setTimeout(() => {
+      if (this.realtimeTimers.get(ws.id) !== timer) return;
+      this.realtimeTimers.delete(ws.id);
+      void this.flushDueWebhooks(ws).catch(() => {
+        // Persistence errors cannot become unhandled rejections or trigger a blind retry.
+        console.error("[atlas] realtime scheduler failed to persist or deliver a job");
+      }).finally(() => this.armRealtime(ws));
+    }, delay);
+    timer.unref();
+    this.realtimeTimers.set(ws.id, timer);
+  }
 
   setWebhookSigners(signers: Record<string, WebhookSignerFn>): void {
     this.webhookSigners = { ...this.webhookSigners, ...signers };
@@ -76,11 +117,26 @@ export class AtlasStore {
     // the in-memory workspace available instead of making it reappear on restart.
     this.onDeleteWorkspace?.(id);
     this.workspaces.delete(id);
+    this.clearRealtimeTimer(id);
   }
 
   /** Replace or insert a fully formed workspace (used by SQLite hydrate). */
   importWorkspace(ws: Workspace): void {
+    this.clearRealtimeTimer(ws.id);
     this.workspaces.set(ws.id, ws);
+    if (ws.clockMode === "realtime") {
+      let recovered = false;
+      for (const job of ws.scheduledWebhooks) {
+        if (job.status !== "sending") continue;
+        // A crash between send and response has uncertain outcome. Never replay it silently.
+        job.status = "failed";
+        job.error = "delivery outcome unknown after restart; not replayed";
+        this.appendEvent(ws, { provider: job.provider, type: "webhook.delivery_failed", data: { event: job.event, error: job.error, jobId: job.id } });
+        recovered = true;
+      }
+      if (recovered) this.persistRealtime(ws);
+      this.armRealtime(ws);
+    }
   }
 
   now(ws: Workspace): number {
@@ -281,6 +337,7 @@ export class AtlasStore {
       };
       ws.scheduledWebhooks.push(dropped);
       this.appendEvent(ws, { provider, type: "webhook.dropped", data: { event } });
+      this.persistRealtime(ws);
       return [dropped];
     }
 
@@ -328,8 +385,14 @@ export class AtlasStore {
       });
     }
 
-    // Deliver immediately if due
-    void this.flushDueWebhooks(ws);
+    if (ws.clockMode === "realtime") {
+      // Record the pending work before starting the timer or acknowledging the consumer action.
+      this.persistRealtime(ws);
+      this.armRealtime(ws);
+    } else {
+      // Virtual clock retains its deterministic, explicit advance behavior.
+      void this.flushDueWebhooks(ws);
+    }
     return jobs;
   }
 
@@ -368,11 +431,12 @@ export class AtlasStore {
   }
 
   private async deliverWebhook(ws: Workspace, job: ScheduledWebhook): Promise<void> {
-    if (job.status !== "scheduled" || !this.workspaces.has(ws.id) || this.workspaces.get(ws.id) !== ws) return;
+    if (job.status !== "scheduled" || this.workspaces.get(ws.id) !== ws || (ws.clockMode === "realtime" && this.realtimeStopped)) return;
     const target = ws.webhooks[job.provider];
     if (!target) {
       job.status = "failed";
       job.error = "no webhook target";
+      this.persistRealtime(ws);
       return;
     }
     // Claim the job synchronously, before the first await below. scheduleWebhook
@@ -383,6 +447,14 @@ export class AtlasStore {
     // happens, or the re-entrant flush delivers it a second time.
     job.status = "sending";
     job.attempts += 1;
+    try {
+      this.persistRealtime(ws);
+    } catch {
+      // Durable claim failed; no callback was attempted. Do not spin on the in-memory job.
+      job.status = "failed";
+      job.error = "delivery claim persistence failed; callback not attempted";
+      throw new Error(job.error);
+    }
     try {
       const res = await fetchAtlasCallback(target.url, {
         method: "POST",
@@ -409,6 +481,8 @@ export class AtlasStore {
         type: "webhook.delivery_failed",
         data: { event: job.event, error: job.error, jobId: job.id },
       });
+    } finally {
+      if (!this.realtimeStopped) this.persistRealtime(ws);
     }
   }
 }

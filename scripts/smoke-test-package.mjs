@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,7 @@ if ([...names].some((name) => name.includes(".env") || name.includes("node_modul
 
 const temp = mkdtempSync(path.join(tmpdir(), "atlas-package-"));
 let child;
+let callbackServer;
 try {
   execFileSync("npm", ["init", "-y"], { cwd: temp, stdio: "ignore", shell: process.platform === "win32" });
   execFileSync("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball], {
@@ -98,8 +100,36 @@ try {
   if (recovered.id !== one.id || recovered.credentials.razorpay.keyId !== a.keyId || recovered.credentials.razorpay.keySecret) throw new Error("packaged survivor did not restore or exposed its secret");
   const removed = await fetch(`${base}/control/v1/workspaces/${two.id}`, {headers: {"x-atlas-token": cliEnv.ATLAS_CONTROL_TOKEN}});
   if (removed.status !== 404) throw new Error("disposed packaged workspace resurrected");
+  const received = [];
+  callbackServer = createHttpServer((req, res) => {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => { received.push({ at: Date.now(), event: JSON.parse(body).event }); res.end("ok"); });
+  });
+  callbackServer.listen(0, "127.0.0.1");
+  await once(callbackServer, "listening");
+  const realtime = JSON.parse(runCli("workspace", "create", "smoke-realtime", "--realtime"));
+  if (realtime.clockMode !== "realtime") throw new Error("packaged realtime CLI flag ignored");
+  const realtimeCreds = JSON.parse(runCli("creds", "razorpay", realtime.id));
+  const control = async (suffix, body, method="POST") => {
+    const response = await fetch(`${base}/control/v1/workspaces/${realtime.id}/${suffix}`, {method,headers:{"x-atlas-token":cliEnv.ATLAS_CONTROL_TOKEN,"content-type":"application/json"},body:JSON.stringify(body)});
+    if (!response.ok) throw new Error(`realtime control ${suffix} failed: ${response.status}`);
+    return response.json();
+  };
+  await control("webhooks/razorpay",{url:`http://127.0.0.1:${callbackServer.address().port}/hook`,secret:realtimeCreds.webhookSecret},"PUT");
+  await control("failures",{rules:[{type:"webhook.delay",provider:"razorpay",event:"payment.captured",ms:350,count:1}]});
+  const orderResponse = await fetch(`${base}/razorpay/v1/orders`,{method:"POST",headers:{authorization:"Basic "+Buffer.from(`${realtimeCreds.keyId}:${realtimeCreds.keySecret}`).toString("base64"),"content-type":"application/json"},body:JSON.stringify({amount:1000,receipt:"realtime-test"})});
+  if (!orderResponse.ok) throw new Error("realtime fixture order failed");
+  const order = await orderResponse.json();
+  const startedAt = Date.now();
+  await control(`razorpay/orders/${order.id}/pay`,{});
+  // No Atlas requests during the wait; delivery must be automatic.
+  for (let n=0; n<40 && !received.some(item=>item.event==="payment.captured"); n++) await new Promise(resolve=>setTimeout(resolve,100));
+  const captured=received.filter(item=>item.event==="payment.captured");
+  if (captured.length!==1 || captured[0].at-startedAt<350) throw new Error("packaged realtime callback missing, early, or duplicated");
   console.log(`atlas-engine ${expectedVersion} package smoke passed on ${process.platform}`);
 } finally {
+  if (callbackServer) await new Promise(resolve=>callbackServer.close(()=>resolve()));
   if (child && child.exitCode === null) {
     child.kill("SIGTERM");
     await Promise.race([

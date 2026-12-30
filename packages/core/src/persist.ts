@@ -131,7 +131,7 @@ export function createStoreFromEnv(
 
   const filePath = env.ATLAS_SQLITE_PATH ?? "./data/atlas.sqlite";
   const sqlite = new SqliteWorkspaceStore(filePath);
-  const store = new AtlasStore((id) => sqlite.deleteWorkspace(id));
+  const store = new AtlasStore((id) => sqlite.deleteWorkspace(id), (ws) => sqlite.saveWorkspace(ws));
   const n = sqlite.loadAll(store);
   console.log(`[atlas-sqlite] loaded ${n} workspace(s) from ${filePath}`);
   return { store, sqlite, mode };

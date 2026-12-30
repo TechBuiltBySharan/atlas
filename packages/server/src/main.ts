@@ -34,6 +34,7 @@ if (sqlite) {
   }) as typeof app.fetch;
 
   const shutdown = () => {
+    store.stopRealtimeScheduler();
     flush();
     sqlite.close();
     process.exit(0);

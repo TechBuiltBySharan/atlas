@@ -65,6 +65,7 @@ function serveCommand() {
     }) as typeof app.fetch;
 
     const shutdown = () => {
+      store.stopRealtimeScheduler();
       flush();
       sqlite.close();
       process.exit(0);
@@ -95,7 +96,7 @@ Usage:
   atlas health
   atlas providers list
   atlas bootstrap [workspaceId] [--webhook-base <url>]
-  atlas workspace create [id]
+  atlas workspace create [id] [--realtime]
   atlas workspace get <id>
   atlas workspace reset <id>
   atlas creds razorpay <workspaceId>
@@ -272,7 +273,7 @@ async function main() {
       if (sub === "create") {
         return api("/control/v1/workspaces", {
           method: "POST",
-          body: JSON.stringify(args[1] ? { id: args[1] } : {}),
+          body: JSON.stringify({ id: args.slice(1).find(arg => arg !== "--realtime"), clockMode: args.includes("--realtime") ? "realtime" : "virtual" }),
         });
       }
       if (sub === "get" && args[1]) return api(`/control/v1/workspaces/${args[1]}`);
