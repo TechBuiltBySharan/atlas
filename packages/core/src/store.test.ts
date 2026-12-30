@@ -65,9 +65,7 @@ describe("AtlasStore", () => {
 
     await s.advanceClock(ws, 5000);
     // allow fetch to settle
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(received.length).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => received.length, { timeout: 2000 }).toBe(2);
     for (const r of received) {
       expect(r.sig).toBe(hmacSha256Hex(creds.webhookSecret, r.body));
     }
@@ -112,9 +110,7 @@ describe("AtlasStore", () => {
     sharedEntity.status = "active";
     s.scheduleWebhook(ws, "razorpay", "subscription.activated", { event: "subscription.activated", payload: { subscription: { entity: sharedEntity } } });
 
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(received).toHaveLength(2);
+    await expect.poll(() => received.length, { timeout: 2000 }).toBe(2);
     for (const r of received) {
       expect(r.sig).toBe(hmacSha256Hex(creds.webhookSecret, r.body));
     }

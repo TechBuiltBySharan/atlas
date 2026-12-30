@@ -14,6 +14,8 @@ import {
   randomSecret,
 } from "./types.js";
 
+import { fetchAtlasCallback, validateCallbackUrl } from "./callback-policy.js";
+
 export type WebhookSignerFn = (
   target: WebhookTarget,
   body: string,
@@ -23,6 +25,49 @@ export type WebhookSignerFn = (
 export class AtlasStore {
   private workspaces = new Map<string, Workspace>();
   private webhookSigners: Record<string, WebhookSignerFn> = {};
+
+  private realtimeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private realtimeStopped = false;
+
+  constructor(
+    private readonly onDeleteWorkspace?: (id: string) => void,
+    private readonly onRealtimeState?: (ws: Workspace) => void,
+  ) {}
+
+  private clearRealtimeTimer(id: string): void {
+    const timer = this.realtimeTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.realtimeTimers.delete(id);
+  }
+
+  stopRealtimeScheduler(): void {
+    this.realtimeStopped = true;
+    for (const id of this.realtimeTimers.keys()) this.clearRealtimeTimer(id);
+  }
+
+  private persistRealtime(ws: Workspace): void {
+    if (ws.clockMode === "realtime" && this.workspaces.get(ws.id) === ws) this.onRealtimeState?.(ws);
+  }
+
+  private armRealtime(ws: Workspace): void {
+    if (ws.clockMode !== "realtime" || this.realtimeStopped || this.workspaces.get(ws.id) !== ws) return;
+    this.clearRealtimeTimer(ws.id);
+    let next = Infinity;
+    for (const job of ws.scheduledWebhooks) if (job.status === "scheduled") next = Math.min(next, job.dueAt);
+    if (!Number.isFinite(next)) return;
+    // Node clamps overflow delays to 1ms. Cap them and re-arm when necessary.
+    const delay = Math.max(0, Math.min(2_147_483_647, next - this.now(ws)));
+    const timer = setTimeout(() => {
+      if (this.realtimeTimers.get(ws.id) !== timer) return;
+      this.realtimeTimers.delete(ws.id);
+      void this.flushDueWebhooks(ws).catch(() => {
+        // Persistence errors cannot become unhandled rejections or trigger a blind retry.
+        console.error("[atlas] realtime scheduler failed to persist or deliver a job");
+      }).finally(() => this.armRealtime(ws));
+    }, delay);
+    timer.unref();
+    this.realtimeTimers.set(ws.id, timer);
+  }
 
   setWebhookSigners(signers: Record<string, WebhookSignerFn>): void {
     this.webhookSigners = { ...this.webhookSigners, ...signers };
@@ -67,12 +112,31 @@ export class AtlasStore {
   }
 
   deleteWorkspace(id: string): void {
-    if (!this.workspaces.delete(id)) throw new Error(`Workspace not found: ${id}`);
+    if (!this.workspaces.has(id)) throw new Error(`Workspace not found: ${id}`);
+    // Persist the deletion before reporting success. A persistence failure leaves
+    // the in-memory workspace available instead of making it reappear on restart.
+    this.onDeleteWorkspace?.(id);
+    this.workspaces.delete(id);
+    this.clearRealtimeTimer(id);
   }
 
   /** Replace or insert a fully formed workspace (used by SQLite hydrate). */
   importWorkspace(ws: Workspace): void {
+    this.clearRealtimeTimer(ws.id);
     this.workspaces.set(ws.id, ws);
+    if (ws.clockMode === "realtime") {
+      let recovered = false;
+      for (const job of ws.scheduledWebhooks) {
+        if (job.status !== "sending") continue;
+        // A crash between send and response has uncertain outcome. Never replay it silently.
+        job.status = "failed";
+        job.error = "delivery outcome unknown after restart; not replayed";
+        this.appendEvent(ws, { provider: job.provider, type: "webhook.delivery_failed", data: { event: job.event, error: job.error, jobId: job.id } });
+        recovered = true;
+      }
+      if (recovered) this.persistRealtime(ws);
+      this.armRealtime(ws);
+    }
   }
 
   now(ws: Workspace): number {
@@ -155,6 +219,7 @@ export class AtlasStore {
   }
 
   setWebhook(ws: Workspace, provider: ProviderName, target: WebhookTarget): void {
+    validateCallbackUrl(target.url);
     ws.webhooks[provider] = target;
     this.appendEvent(ws, {
       provider,
@@ -166,7 +231,7 @@ export class AtlasStore {
   issueRazorpayCredentials(ws: Workspace): RazorpayCredentials {
     const n = this.nextCounter(ws, "rzp_key");
     const creds: RazorpayCredentials = {
-      keyId: `rzp_test_atlas_${n}`,
+      keyId: `rzp_test_atlas_${n}_${randomSecret(12)}`,
       keySecret: randomSecret(16),
       webhookSecret: randomSecret(16),
     };
@@ -180,42 +245,57 @@ export class AtlasStore {
     const pair = generateFlowsKeyPair();
     const creds = {
       accessToken: opts?.accessToken ?? `atlas_wa_token_${randomSecret(12)}`,
-      phoneNumberId: opts?.phoneNumberId ?? `100000${n}`,
+      phoneNumberId: opts?.phoneNumberId ?? `100${BigInt("0x" + randomSecret(5)).toString().padStart(13, "0")}`,
       displayPhoneNumber: opts?.displayPhoneNumber ?? `+1555000${String(n).padStart(4, "0")}`,
-      wabaId: opts?.wabaId ?? `waba_${n}`,
+      wabaId: opts?.wabaId ?? `waba_${n}_${randomSecret(12)}`,
       appSecret: opts?.appSecret ?? randomSecret(16),
       verifyToken: opts?.verifyToken ?? `atlas_verify_${n}`,
       flowsPrivateKeyPem: opts?.flowsPrivateKeyPem ?? pair.privateKeyPem,
       flowsPublicKeyPem: opts?.flowsPublicKeyPem ?? pair.publicKeyPem,
       consumerFlowsPublicKeyPem: opts?.consumerFlowsPublicKeyPem,
     };
+    for (const other of this.workspaces.values()) {
+      if (other.id === ws.id) continue;
+      const existing = other.credentials.whatsapp as WhatsAppCredentials | undefined;
+      if (!existing) continue;
+      if (existing.accessToken === creds.accessToken || existing.phoneNumberId === creds.phoneNumberId || existing.wabaId === creds.wabaId) {
+        throw new Error("WhatsApp credentials already assigned to another workspace");
+      }
+    }
     ws.credentials.whatsapp = creds;
     this.appendEvent(ws, { provider: "whatsapp", type: "credentials.issued" });
     return creds;
   }
 
-  findWorkspaceByRazorpayKey(keyId: string): Workspace | undefined {
+  private findUniqueWorkspace(predicate: (ws: Workspace) => boolean): Workspace | undefined {
+    let found: Workspace | undefined;
     for (const ws of this.workspaces.values()) {
-      const creds = ws.credentials.razorpay as RazorpayCredentials | undefined;
-      if (creds?.keyId === keyId) return ws;
+      if (!predicate(ws)) continue;
+      if (found) return undefined; // Ambiguous legacy IDs must not route arbitrarily.
+      found = ws;
     }
-    return undefined;
+    return found;
+  }
+
+  findWorkspaceByRazorpayKey(keyId: string, keySecret?: string): Workspace | undefined {
+    return this.findUniqueWorkspace((ws) => {
+      const creds = ws.credentials.razorpay as RazorpayCredentials | undefined;
+      // Legacy duplicate key IDs remain valid for authenticated calls where the
+      // secret uniquely identifies the workspace. Key-only checkout must fail closed.
+      return creds?.keyId === keyId && (keySecret === undefined || creds.keySecret === keySecret);
+    });
   }
 
   findWorkspaceByWhatsAppToken(token: string): Workspace | undefined {
-    for (const ws of this.workspaces.values()) {
-      const creds = ws.credentials.whatsapp as WhatsAppCredentials | undefined;
-      if (creds?.accessToken === token) return ws;
-    }
-    return undefined;
+    return this.findUniqueWorkspace((ws) =>
+      (ws.credentials.whatsapp as WhatsAppCredentials | undefined)?.accessToken === token,
+    );
   }
 
   findWorkspaceByPhoneNumberId(phoneNumberId: string): Workspace | undefined {
-    for (const ws of this.workspaces.values()) {
-      const creds = ws.credentials.whatsapp as WhatsAppCredentials | undefined;
-      if (creds?.phoneNumberId === phoneNumberId) return ws;
-    }
-    return undefined;
+    return this.findUniqueWorkspace((ws) =>
+      (ws.credentials.whatsapp as WhatsAppCredentials | undefined)?.phoneNumberId === phoneNumberId,
+    );
   }
 
   /**
@@ -257,6 +337,7 @@ export class AtlasStore {
       };
       ws.scheduledWebhooks.push(dropped);
       this.appendEvent(ws, { provider, type: "webhook.dropped", data: { event } });
+      this.persistRealtime(ws);
       return [dropped];
     }
 
@@ -304,8 +385,14 @@ export class AtlasStore {
       });
     }
 
-    // Deliver immediately if due
-    void this.flushDueWebhooks(ws);
+    if (ws.clockMode === "realtime") {
+      // Record the pending work before starting the timer or acknowledging the consumer action.
+      this.persistRealtime(ws);
+      this.armRealtime(ws);
+    } else {
+      // Virtual clock retains its deterministic, explicit advance behavior.
+      void this.flushDueWebhooks(ws);
+    }
     return jobs;
   }
 
@@ -344,10 +431,12 @@ export class AtlasStore {
   }
 
   private async deliverWebhook(ws: Workspace, job: ScheduledWebhook): Promise<void> {
+    if (job.status !== "scheduled" || this.workspaces.get(ws.id) !== ws || (ws.clockMode === "realtime" && this.realtimeStopped)) return;
     const target = ws.webhooks[job.provider];
     if (!target) {
       job.status = "failed";
       job.error = "no webhook target";
+      this.persistRealtime(ws);
       return;
     }
     // Claim the job synchronously, before the first await below. scheduleWebhook
@@ -359,7 +448,15 @@ export class AtlasStore {
     job.status = "sending";
     job.attempts += 1;
     try {
-      const res = await fetch(target.url, {
+      this.persistRealtime(ws);
+    } catch {
+      // Durable claim failed; no callback was attempted. Do not spin on the in-memory job.
+      job.status = "failed";
+      job.error = "delivery claim persistence failed; callback not attempted";
+      throw new Error(job.error);
+    }
+    try {
+      const res = await fetchAtlasCallback(target.url, {
         method: "POST",
         headers: job.headers,
         body: job.body,
@@ -384,6 +481,8 @@ export class AtlasStore {
         type: "webhook.delivery_failed",
         data: { event: job.event, error: job.error, jobId: job.id },
       });
+    } finally {
+      if (!this.realtimeStopped) this.persistRealtime(ws);
     }
   }
 }

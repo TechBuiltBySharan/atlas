@@ -95,12 +95,12 @@ export function createRazorpayApp(store: AtlasStore): Hono<Vars> {
     const auth = parseBasicAuth(c.req.header("authorization"));
     if (!auth) return error(c, 401, "Authentication failed");
     const headerWs = c.req.header("x-atlas-workspace");
-    const ws =
-      (headerWs ? store.tryGetWorkspace(headerWs) : undefined) ??
-      store.findWorkspaceByRazorpayKey(auth.keyId);
+    const ws = headerWs !== undefined
+      ? store.tryGetWorkspace(headerWs)
+      : store.findWorkspaceByRazorpayKey(auth.keyId, auth.keySecret);
     const rzpCreds = ws ? getRazorpayCredentials(ws) : undefined;
     if (!ws || !rzpCreds) return error(c, 401, "Invalid API key");
-    if (rzpCreds.keySecret !== auth.keySecret) {
+    if (rzpCreds.keyId !== auth.keyId || rzpCreds.keySecret !== auth.keySecret) {
       return error(c, 401, "Invalid API key");
     }
     c.set("workspace", ws);

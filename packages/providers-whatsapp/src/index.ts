@@ -81,9 +81,9 @@ export function createWhatsAppApp(store: AtlasStore): Hono<Vars> {
     if (!auth?.startsWith("Bearer ")) return graphError(c, 401, "Invalid OAuth access token.", 190);
     const token = auth.slice(7);
     const headerWs = c.req.header("x-atlas-workspace");
-    const ws =
-      (headerWs ? store.tryGetWorkspace(headerWs) : undefined) ??
-      store.findWorkspaceByWhatsAppToken(token);
+    const ws = headerWs !== undefined
+      ? store.tryGetWorkspace(headerWs)
+      : store.findWorkspaceByWhatsAppToken(token);
     const waAuthCreds = ws ? getWhatsAppCredentials(ws) : undefined;
     if (!ws || !waAuthCreds || waAuthCreds.accessToken !== token) {
       return graphError(c, 401, "Invalid OAuth access token.", 190);
@@ -147,12 +147,18 @@ export function createWhatsAppApp(store: AtlasStore): Hono<Vars> {
 
   app.get("/:wabaId/message_templates", (c) => {
     const ws = c.get("workspace");
+    if (c.req.param("wabaId") !== getWhatsAppCredentials(ws)?.wabaId) {
+      return graphError(c, 404, "Business account not found");
+    }
     const data = svc.listTemplates(ws);
     return c.json({ data, paging: { cursors: { before: "atlas", after: "atlas" } } });
   });
 
   app.post("/:wabaId/message_templates", async (c) => {
     const ws = c.get("workspace");
+    if (c.req.param("wabaId") !== getWhatsAppCredentials(ws)?.wabaId) {
+      return graphError(c, 404, "Business account not found");
+    }
     const body = await c.req.json().catch(() => ({}));
     const parsed = z
       .object({

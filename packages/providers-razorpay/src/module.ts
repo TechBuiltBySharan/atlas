@@ -32,7 +32,7 @@ export const razorpayModule: ProviderModule = {
   setCredentials: (ws, creds) => {
     ws.credentials.razorpay = creds;
   },
-  redactCredentials: (creds) => creds,
+  redactCredentials: (creds) => ({ keyId: (creds as RazorpayCredentials).keyId }),
   signWebhook: signRazorpayWebhook,
   failureRuleSchemas: [
     z.object({

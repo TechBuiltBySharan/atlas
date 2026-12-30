@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { serve as serveHttp } from "@hono/node-server";
 import { createStoreFromEnv } from "@atlas/core";
-import { createAtlasApp } from "@atlas/server";
+import { assertSafeAtlasBind, attachSqlitePersistence, createAtlasApp } from "@atlas/server";
 
 const base = process.env.ATLAS_URL ?? "http://127.0.0.1:4400";
 const token = process.env.ATLAS_CONTROL_TOKEN;
@@ -35,36 +35,17 @@ async function api(path: string, init?: RequestInit) {
 function serveCommand() {
   const host = process.env.ATLAS_HOST ?? "127.0.0.1";
   const port = Number(process.env.ATLAS_PORT ?? 4400);
+  assertSafeAtlasBind(host);
 
   const { store, sqlite, mode } = createStoreFromEnv();
   const app = createAtlasApp(store);
 
   if (sqlite) {
-    let dirty = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const flush = () => {
-      if (!dirty) return;
-      dirty = false;
-      try {
-        sqlite.saveAll(store);
-      } catch (err) {
-        console.error("[atlas-sqlite] save failed:", err);
-      }
-    };
-    const markDirty = () => {
-      dirty = true;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(flush, 250);
-    };
-    const originalFetch = app.fetch.bind(app);
-    app.fetch = (async (request, ...rest) => {
-      const res = await originalFetch(request, ...rest);
-      markDirty();
-      return res;
-    }) as typeof app.fetch;
-
+    attachSqlitePersistence(app, store, sqlite);
     const shutdown = () => {
-      flush();
+      store.stopRealtimeScheduler();
+      try { sqlite.saveAll(store); }
+      catch { console.error("[atlas-sqlite] failed to persist shutdown state"); }
       sqlite.close();
       process.exit(0);
     };
@@ -94,7 +75,7 @@ Usage:
   atlas health
   atlas providers list
   atlas bootstrap [workspaceId] [--webhook-base <url>]
-  atlas workspace create [id]
+  atlas workspace create [id] [--realtime]
   atlas workspace get <id>
   atlas workspace reset <id>
   atlas creds razorpay <workspaceId>
@@ -154,11 +135,14 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
     }
   }
 
-  const existing = ws.body as {
-    credentials?: { razorpay?: CredsRzp | null; whatsapp?: CredsWa | null };
-  };
-
-  let rzp = existing.credentials?.razorpay ?? null;
+  // Fetch credentials explicitly; workspace inspection is deliberately redacted.
+  const existingRzp = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/razorpay`);
+  if (!existingRzp.ok && existingRzp.status !== 404) {
+    console.error("Could not retrieve razorpay credentials");
+    process.exitCode = 1;
+    return;
+  }
+  let rzp = existingRzp.ok ? existingRzp.body as CredsRzp : null;
   if (!rzp) {
     const issued = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/razorpay`, {
       method: "POST",
@@ -172,7 +156,13 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
     rzp = issued.body as CredsRzp;
   }
 
-  let wa = existing.credentials?.whatsapp ?? null;
+  const existingWa = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/whatsapp`);
+  if (!existingWa.ok && existingWa.status !== 404) {
+    console.error("Could not retrieve whatsapp credentials");
+    process.exitCode = 1;
+    return;
+  }
+  let wa = existingWa.ok ? existingWa.body as CredsWa : null;
   if (!wa) {
     const issued = await apiRaw(`/control/v1/workspaces/${workspaceId}/credentials/whatsapp`, {
       method: "POST",
@@ -187,14 +177,19 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
   }
 
   const baseUrl = (webhookBase ?? "http://127.0.0.1:3000").replace(/\/$/, "");
-  await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/razorpay`, {
+  const rzpWebhook = await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/razorpay`, {
     method: "PUT",
     body: JSON.stringify({
       url: `${baseUrl}/api/webhooks/razorpay`,
       secret: rzp.webhookSecret,
     }),
   });
-  await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/whatsapp`, {
+  if (!rzpWebhook.ok) {
+    console.error("Razorpay callback was not configured");
+    process.exitCode = 1;
+    return;
+  }
+  const waWebhook = await apiRaw(`/control/v1/workspaces/${workspaceId}/webhooks/whatsapp`, {
     method: "PUT",
     body: JSON.stringify({
       url: `${baseUrl}/api/webhooks/whatsapp`,
@@ -202,6 +197,12 @@ async function bootstrap(workspaceId: string, webhookBase?: string) {
       appSecret: wa.appSecret,
     }),
   });
+
+  if (!waWebhook.ok) {
+    console.error("WhatsApp callback was not configured");
+    process.exitCode = 1;
+    return;
+  }
 
   console.log(`# Atlas bootstrap — workspace: ${workspaceId}`);
   console.log(`# Atlas URL: ${base}`);
@@ -251,7 +252,7 @@ async function main() {
       if (sub === "create") {
         return api("/control/v1/workspaces", {
           method: "POST",
-          body: JSON.stringify(args[1] ? { id: args[1] } : {}),
+          body: JSON.stringify({ id: args.slice(1).find(arg => arg !== "--realtime"), clockMode: args.includes("--realtime") ? "realtime" : "virtual" }),
         });
       }
       if (sub === "get" && args[1]) return api(`/control/v1/workspaces/${args[1]}`);
