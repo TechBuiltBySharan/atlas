@@ -126,10 +126,7 @@ describe("Atlas Phase 1 live slice", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ms: 42000 }),
     });
-    await new Promise((r) => setTimeout(r, 80));
-
-    const captured = receiver.bodies.filter((b) => b.includes("payment.captured"));
-    expect(captured.length).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => receiver.bodies.filter((b) => b.includes("payment.captured")).length, {timeout: 2000}).toBeGreaterThanOrEqual(2);
 
     const orderGet = await app.request(`/razorpay/v1/orders/${order.id}`, {
       headers: { authorization: `Basic ${auth}` },
@@ -178,16 +175,14 @@ describe("Atlas Phase 1 live slice", () => {
     const sent = await sendRes.json();
     expect(sent.messages[0].id).toBeTruthy();
 
-    await new Promise((r) => setTimeout(r, 50));
-    expect(receiver.bodies.some((b) => b.includes("\"status\":\"sent\""))).toBe(true);
+    await expect.poll(() => receiver.bodies.some((b) => b.includes("\"status\":\"sent\"")), {timeout: 2000}).toBe(true);
 
     await app.request("/control/v1/workspaces/wa/whatsapp/inbound", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ from: "919876543210", text: "Thanks!" }),
     });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(receiver.bodies.some((b) => b.includes("Thanks!"))).toBe(true);
+    await expect.poll(() => receiver.bodies.some((b) => b.includes("Thanks!")), {timeout: 2000}).toBe(true);
 
     await receiver.close();
   });

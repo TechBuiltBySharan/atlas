@@ -42,6 +42,8 @@ export type ProviderModule = {
   setCredentials: (ws: Workspace, creds: unknown) => void;
   redactCredentials?: (creds: unknown) => unknown;
   signWebhook: WebhookSigner;
+  /** Optional stricter callback target validation, checked on config and delivery. */
+  validateWebhookTarget?: (url: string) => void;
   failureRuleSchemas: z.ZodType<unknown>[];
   bootstrapHints: (atlasBaseUrl: string, creds: unknown) => BootstrapHints;
   controlOps?: ControlOpDef[];

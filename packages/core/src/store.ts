@@ -25,6 +25,7 @@ export type WebhookSignerFn = (
 export class AtlasStore {
   private workspaces = new Map<string, Workspace>();
   private webhookSigners: Record<string, WebhookSignerFn> = {};
+  private webhookPolicies?: Map<string, ((url: string) => void) | undefined>;
 
   private realtimeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private realtimeStopped = false;
@@ -71,6 +72,16 @@ export class AtlasStore {
 
   setWebhookSigners(signers: Record<string, WebhookSignerFn>): void {
     this.webhookSigners = { ...this.webhookSigners, ...signers };
+  }
+
+  setWebhookPolicies(policies: ReadonlyArray<readonly [string, ((url: string) => void) | undefined]>): void {
+    this.webhookPolicies = new Map(policies);
+  }
+
+  private validateProviderCallback(provider: string, url: string): void {
+    if (this.webhookPolicies && !this.webhookPolicies.has(provider)) throw new Error("Webhook provider is not enabled");
+    this.webhookPolicies?.get(provider)?.(url);
+    validateCallbackUrl(url);
   }
 
   createWorkspace(id?: string, clockMode: "virtual" | "realtime" = "virtual"): Workspace {
@@ -219,7 +230,7 @@ export class AtlasStore {
   }
 
   setWebhook(ws: Workspace, provider: ProviderName, target: WebhookTarget): void {
-    validateCallbackUrl(target.url);
+    this.validateProviderCallback(provider, target.url);
     ws.webhooks[provider] = target;
     this.appendEvent(ws, {
       provider,
@@ -456,6 +467,7 @@ export class AtlasStore {
       throw new Error(job.error);
     }
     try {
+      this.validateProviderCallback(job.provider, target.url);
       const res = await fetchAtlasCallback(target.url, {
         method: "POST",
         headers: job.headers,

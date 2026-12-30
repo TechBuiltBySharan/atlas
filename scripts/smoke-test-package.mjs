@@ -63,7 +63,7 @@ try {
   });
   const entry = path.join(temp, "node_modules", "atlas-engine", "atlas.js");
   const base = `http://127.0.0.1:${port}`;
-  const cliEnv = { ...process.env, ATLAS_URL: base, ATLAS_PORT: String(port), ATLAS_HOST: "127.0.0.1", ATLAS_CONTROL_TOKEN: "atlas-package-test-token", ATLAS_STORE: "sqlite", ATLAS_SQLITE_PATH: path.join(temp, "fixture.sqlite") };
+  const cliEnv = { ...process.env, ATLAS_URL: base, ATLAS_PORT: String(port), ATLAS_HOST: "127.0.0.1", ATLAS_EXPERIMENTAL_SES: "0", ATLAS_CONTROL_TOKEN: "atlas-package-test-token", ATLAS_STORE: "sqlite", ATLAS_SQLITE_PATH: path.join(temp, "fixture.sqlite") };
   function runCli(...args) {
     return execFileSync(process.execPath, [entry, ...args], { cwd: temp, env: cliEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   }
@@ -81,6 +81,7 @@ try {
   }
   const health = await start();
   if (health.version !== expectedVersion) throw new Error(`health reports ${health.version}, expected ${expectedVersion}`);
+  if (health.providers.includes("ses")) throw new Error("experimental SES was enabled without opt-in");
   const landing = await request(`http://127.0.0.1:${port}/`);
   if (!landing.ok || !(await landing.text()).includes("Atlas")) throw new Error("packaged landing page is unavailable");
   const docs = await request(`http://127.0.0.1:${port}/docs/TECH.md`);

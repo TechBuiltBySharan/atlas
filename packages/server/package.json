@@ -18,16 +18,17 @@
     "@atlas/core": "workspace:*",
     "@atlas/provider-sdk": "workspace:*",
     "@atlas/providers-razorpay": "workspace:*",
+    "@atlas/providers-ses": "workspace:*",
     "@atlas/providers-whatsapp": "workspace:*",
     "@hono/node-server": "^1.19.15",
     "hono": "^4.13.5",
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@aws-sdk/client-sesv2": "3.1199.0",
     "@types/node": "^22.13.10",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
     "vitest": "^4.1.11"
   }
 }
-

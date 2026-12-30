@@ -84,8 +84,7 @@ describe("Atlas Phase 2", () => {
     expect(complete.razorpay_payment_id).toMatch(/^pay_/);
     expect(complete.razorpay_signature).toBeTruthy();
 
-    await new Promise((r) => setTimeout(r, 40));
-    expect(receiver.bodies.some((b) => b.includes("payment.captured"))).toBe(true);
+    await expect.poll(() => receiver.bodies.some((b) => b.includes("payment.captured")), {timeout: 2000}).toBe(true);
 
     const scenario = loadScenario("ticket-purchase");
     const run = await (
@@ -147,7 +146,6 @@ describe("Atlas Phase 2", () => {
         body: JSON.stringify({ plan_id: plan.id, total_count: 2 }),
       })
     ).json();
-    await new Promise((r) => setTimeout(r, 40));
 
     const events = () =>
       receiver.bodies.map((b) => {
@@ -158,8 +156,7 @@ describe("Atlas Phase 2", () => {
         }
       });
 
-    expect(events()).toContain("subscription.authenticated");
-    expect(events()).toContain("subscription.activated");
+    await expect.poll(events, {timeout: 2000}).toEqual(expect.arrayContaining(["subscription.authenticated", "subscription.activated"]));
     expect(events()).not.toContain("subscription.created"); // Atlas-internal only
 
     // updated
@@ -171,8 +168,7 @@ describe("Atlas Phase 2", () => {
       },
       body: JSON.stringify({ quantity: 2, notes: { seat: "A" } }),
     });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(events()).toContain("subscription.updated");
+    await expect.poll(events, {timeout: 2000}).toEqual(expect.arrayContaining(["subscription.updated"]));
 
     // pause / resume
     await app.request(`/razorpay/v1/subscriptions/${subscription.id}/pause`, {
@@ -183,9 +179,7 @@ describe("Atlas Phase 2", () => {
       method: "POST",
       headers: { authorization: `Basic ${auth}` },
     });
-    await new Promise((r) => setTimeout(r, 40));
-    expect(events()).toContain("subscription.paused");
-    expect(events()).toContain("subscription.resumed");
+    await expect.poll(events, {timeout: 2000}).toEqual(expect.arrayContaining(["subscription.paused", "subscription.resumed"]));
 
     // pending → halted via fail_next
     await app.request("/control/v1/workspaces/sub-events/failures", {
@@ -201,9 +195,7 @@ describe("Atlas Phase 2", () => {
       `/control/v1/workspaces/sub-events/razorpay/subscriptions/${subscription.id}/charge`,
       { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
     );
-    await new Promise((r) => setTimeout(r, 40));
-    expect(events()).toContain("subscription.pending");
-    expect(events()).toContain("subscription.halted");
+    await expect.poll(events, {timeout: 2000}).toEqual(expect.arrayContaining(["subscription.pending", "subscription.halted"]));
 
     // fresh sub for charge → completed + cancel path
     const sub2 = await (
@@ -220,9 +212,7 @@ describe("Atlas Phase 2", () => {
       `/control/v1/workspaces/sub-events/razorpay/subscriptions/${sub2.id}/charge`,
       { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
     );
-    await new Promise((r) => setTimeout(r, 40));
-    expect(events()).toContain("subscription.charged");
-    expect(events()).toContain("subscription.completed");
+    await expect.poll(events, {timeout: 2000}).toEqual(expect.arrayContaining(["subscription.charged", "subscription.completed"]));
 
     const sub3 = await (
       await app.request("/razorpay/v1/subscriptions", {
@@ -242,8 +232,7 @@ describe("Atlas Phase 2", () => {
       },
       body: "{}",
     });
-    await new Promise((r) => setTimeout(r, 40));
-    expect(events()).toContain("subscription.cancelled");
+    await expect.poll(events, {timeout: 2000}).toEqual(expect.arrayContaining(["subscription.cancelled"]));
 
     // internal created is in event log
     const evRes = await (

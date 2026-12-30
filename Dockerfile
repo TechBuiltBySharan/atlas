@@ -6,6 +6,7 @@ COPY packages/core/package.json packages/core/
 COPY packages/provider-sdk/package.json packages/provider-sdk/
 COPY packages/providers-razorpay/package.json packages/providers-razorpay/
 COPY packages/providers-whatsapp/package.json packages/providers-whatsapp/
+COPY packages/providers-ses/package.json packages/providers-ses/
 COPY packages/server/package.json packages/server/
 COPY packages/cli/package.json packages/cli/
 COPY packages/mcp/package.json packages/mcp/

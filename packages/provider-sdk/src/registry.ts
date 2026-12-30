@@ -47,6 +47,7 @@ export class ProviderRegistry {
   }
 
   attachToStore(store: AtlasStore): void {
+    store.setWebhookPolicies(this.list().map(m => [m.id, m.validateWebhookTarget] as const));
     store.setWebhookSigners(
       Object.fromEntries(this.list().map((m) => [m.id, m.signWebhook])),
     );

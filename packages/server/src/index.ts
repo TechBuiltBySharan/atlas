@@ -45,6 +45,9 @@ async function serveFile(root: string, reqPath: string): Promise<Response | null
 
 /** The token may be omitted for loopback-only development; never on external binds. */
 export function assertSafeAtlasBind(host: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (!isLoopbackHost(host) && env.ATLAS_EXPERIMENTAL_SES === "1") {
+    throw new Error("Experimental SES requires a loopback ATLAS_HOST");
+  }
   if (!isLoopbackHost(host) && !env.ATLAS_CONTROL_TOKEN?.trim()) {
     throw new Error("ATLAS_CONTROL_TOKEN is required when ATLAS_HOST is not loopback");
   }
